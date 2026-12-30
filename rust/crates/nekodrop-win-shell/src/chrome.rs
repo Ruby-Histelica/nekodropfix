@@ -483,7 +483,7 @@ pub fn compute_float_position(
     anchor: f64,
     free_x: f64,
     free_y: f64,
-    taskbar_edge: u32,
+    _taskbar_edge: u32,
     width_px: i32,
     height_px: i32,
     work_left: i32,
@@ -512,7 +512,10 @@ pub fn compute_float_position(
     let usable_w = ((work_right - work_left) - 2 * gap_px - width_px).max(0);
     let usable_h = ((work_bottom - work_top) - 2 * gap_px - height_px).max(0);
     let has_anchor = (0.0..=1.0).contains(&anchor);
-    let default_v = if taskbar_edge == 1 { 0.0 } else { 1.0 };
+    // Right-docked default drag-float panels are always top-right, regardless
+    // of which screen edge hosts the taskbar. The home GPUI window is the
+    // separate bottom-right persistent panel.
+    let default_v = 0.0;
 
     let (preset_left, preset_top) = match dock {
         "left" => (
@@ -790,5 +793,31 @@ impl FocusTracker {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod float_position_tests {
+    use super::compute_float_position;
+
+    #[test]
+    fn right_dock_defaults_to_top_right_for_every_taskbar_edge() {
+        for edge in 0..4 {
+            let (x, y) = compute_float_position(
+                "right",
+                -1.0,
+                -1.0,
+                -1.0,
+                edge,
+                414,
+                392,
+                0,
+                0,
+                2560,
+                1400,
+                12,
+            );
+            assert_eq!((x, y), (2560 - 414 - 12, 12), "edge {edge}");
+        }
     }
 }

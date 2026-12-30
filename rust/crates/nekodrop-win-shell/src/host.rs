@@ -459,8 +459,12 @@ impl Popup {
         let muted = theme.text_2;
         let card = theme.card;
         let bg = theme.mica_solid;
+        // Native Direct2D surfaces must use the same resolved UI family as
+        // GPUI. Hardcoding Segoe UI Variable Text left Chinese text on an
+        // inconsistent fallback face and made this page look oddly heavy.
+        let family = theme.ui_font.as_str();
         let fmt = env.text_format(
-            "",
+            family,
             13.,
             weight_normal(),
             align_left(),
@@ -468,9 +472,7 @@ impl Popup {
             false,
         )?;
         let bold = env.text_format(
-            if self.kind == Panel::Pill && L::code().starts_with("zh") {
-                "Microsoft YaHei UI"
-            } else { "" },
+            family,
             if self.kind==Panel::Pill {13.}else{12.},
             if self.kind==Panel::Pill {weight_normal()}else{weight_semibold()},
             align_left(),
@@ -478,7 +480,7 @@ impl Popup {
             false,
         )?;
         let small = env.text_format(
-            "",
+            family,
             11.,
             weight_normal(),
             align_left(),
@@ -486,7 +488,7 @@ impl Popup {
             false,
         )?;
         let center = env.text_format(
-            "",
+            family,
             12.,
             weight_semibold(),
             align_center(),
@@ -967,6 +969,7 @@ fn run(
         let mut msg = MSG::default();
         let started = std::time::Instant::now();
         let mut shown = started;
+        let mut topmost_at = started;
         let mut timer_running = false;
         let mut moving = None::<(i32, i32)>;
         let mut menu_cache = None;
@@ -1263,6 +1266,21 @@ fn run(
                         }
                     }
                     WM_TIMER => {
+                        if topmost_at.elapsed() >= std::time::Duration::from_millis(300) {
+                            topmost_at = std::time::Instant::now();
+                            // Keep the persistent drag-send panel above any
+                            // other always-on-top window too, without taking
+                            // activation from the user's current app.
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
                         if let Some(p) = &mut panel {
                             let hit = p.hit();
                             if p.kind == Panel::Menu && hit == Some(3) {
@@ -1272,15 +1290,17 @@ fn run(
                                 p.hover = hit;
                                 let _ = p.draw(&env, hwnd);
                             }
+                            // Staged is now a persistent drag-and-drop window:
+                            // clicking/focusing another app must not dismiss it.
+                            // Its titlebar close button still hides it
+                            // explicitly (WM_LBUTTONUP -> hide=show.is_none()).
+                            // Only tray menus keep click-away / 30s auto-hide.
                             hide = moving.is_none()
                                 && (hit.is_none()
                                     && left_button_down()
-                                    && (matches!(p.kind, Panel::Menu | Panel::Modes)
-                                        || p.kind == Panel::Staged
-                                            && !settings.drag_float_pinned
-                                            && !watcher.needs_poll()))
-                                || (matches!(p.kind, Panel::Menu | Panel::Modes)
-                                    && shown.elapsed().as_secs() > 30);
+                                    && matches!(p.kind, Panel::Menu | Panel::Modes)
+                                    || (matches!(p.kind, Panel::Menu | Panel::Modes)
+                                        && shown.elapsed().as_secs() > 30));
                         }
                     }
                     m if m == explorer => tray.re_add_after_explorer_restart(),
@@ -1513,22 +1533,24 @@ impl<'a> TrayMenu<'a> {
             let mut result = Self { handle: menu, actions: Vec::new() };
             append(menu, 1, &t.tray_open, MF_STRING)?;
             let _ = SetMenuDefaultItem(menu, 1, 0);
-            AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
-            append(menu, 2, &t.tray_receive, check(snapshot.allow_discoverable))?;
-            append(menu, 3, &t.tray_auto_accept, check(snapshot.auto_accept_mode != "off"))?;
-            let sub = CreatePopupMenu().ok()?;
-            if append(menu, sub.0 as usize, &t.tray_mode, MF_POPUP).is_none() {
-                let _ = DestroyMenu(sub);
-                return None;
+            if !snapshot.lan_only {
+                AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+                append(menu, 2, &t.tray_receive, check(snapshot.allow_discoverable))?;
+                append(menu, 3, &t.tray_auto_accept, check(snapshot.auto_accept_mode != "off"))?;
+                let sub = CreatePopupMenu().ok()?;
+                if append(menu, sub.0 as usize, &t.tray_mode, MF_POPUP).is_none() {
+                    let _ = DestroyMenu(sub);
+                    return None;
+                }
+                for (id, mode, title) in [
+                    (4, "concurrent", &t.mode_concurrent_short),
+                    (5, "ondemand", &t.mode_ondemand_short),
+                    (6, "off", &t.mode_off_short),
+                ] {
+                    append(sub, id, title, check(snapshot.mode == mode))?;
+                }
+                append(menu, 7, &t.wifi_tray, MF_STRING)?;
             }
-            for (id, mode, title) in [
-                (4, "concurrent", &t.mode_concurrent_short),
-                (5, "ondemand", &t.mode_ondemand_short),
-                (6, "off", &t.mode_off_short),
-            ] {
-                append(sub, id, title, check(snapshot.mode == mode))?;
-            }
-            append(menu, 7, &t.wifi_tray, MF_STRING)?;
             for group in &snapshot.plugin_tray_menus {
                 if group.items.is_empty() { continue; }
                 AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;

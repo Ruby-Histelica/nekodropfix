@@ -628,6 +628,9 @@ pub struct ShellUiSnapshot {
     pub auto_accept_mode: String, // "off" | "contacts" | "everyone"
     pub mode: String,             // "concurrent" | "ondemand" | "off"
     pub effective_mode: String,   // "concurrent" | "ondemand" | "off"
+    /// LAN-sharing-only install: no AirDrop service, radio, Wi-Fi takeover or updates.
+    #[serde(default)]
+    pub lan_only: bool,
     pub mode_notice: String,
     pub mode_requested: Option<String>,
     pub tray_icon_mode: String, // "auto" | "colour" | "mono"
@@ -661,6 +664,7 @@ impl Default for ShellUiSnapshot {
             auto_accept_mode: "off".to_string(),
             mode: "concurrent".to_string(),
             effective_mode: "concurrent".to_string(),
+            lan_only: false,
             mode_notice: String::new(),
             mode_requested: None,
             tray_icon_mode: "auto".to_string(),

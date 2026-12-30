@@ -288,6 +288,7 @@ pub fn native(s: &live::Snapshot) -> nekodrop_win_shell::contract::NativeThemeTo
             .unwrap_or(def)
     };
     p.style.apply(&mut v);
+    v.ui_font = super::fonts::resolved(&s.ui_font).to_owned();
     v.theme_id = id(t).into();
     v.dark = dark;
     v.use_cat_mark = t["brandMark"].as_str().map_or(p.framed, |k| k == "cat");
@@ -624,6 +625,23 @@ mod tests {
                 );
                 assert_eq!(v.use_cat_mark, matches!(s.accent.as_str(), "ink" | "comic"));
                 assert_eq!(v.theme_id, s.accent);
+                if id(t) == "teal" {
+                    if let Some(dir) = std::env::var_os("NEKODROP_PILL_QA") {
+                        let bytes = nekodrop_win_shell::host::snapshot(
+                            "drag-float-staged",
+                            v.clone(),
+                        )
+                        .unwrap();
+                        std::fs::write(
+                            std::path::Path::new(&dir).join(format!(
+                                "drag-staged-{}.png",
+                                if dark { "dark" } else { "light" }
+                            )),
+                            bytes,
+                        )
+                        .unwrap();
+                    }
+                }
                 if !dark && matches!(id(t), "teal" | "ink" | "comic" | "macos") {
                     if let Some(dir) = std::env::var_os("NEKODROP_PILL_QA") {
                         let bytes =
@@ -682,5 +700,20 @@ mod tests {
                 "macos"
             ]
         );
+    }
+
+    #[test]
+    fn native_drag_theme_uses_the_same_resolved_ui_font() {
+        let mut s = crate::live::Snapshot {
+            themes: std::sync::Arc::new(builtins()),
+            ..Default::default()
+        };
+        s.ui_font = "Segoe UI".into();
+        assert_eq!(super::native(&s).ui_font, "Segoe UI");
+        s.ui_font.clear();
+        let auto = super::native(&s).ui_font;
+        assert_eq!(auto, crate::fonts::resolved(""));
+        assert!(!auto.is_empty());
+        assert_ne!(auto, "Segoe UI Variable Text");
     }
 }

@@ -310,6 +310,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn show(id: &str, p: &Peer) {
     emit(
         "peer",
-        json!({"id":id,"name":p.name,"model":format!("{} {}",p.brand,p.kind)}),
+        json!({"id":id,"name":p.name,"model":format!("{} {}",p.brand,p.kind),"address":p.host.to_string()}),
     );
 }

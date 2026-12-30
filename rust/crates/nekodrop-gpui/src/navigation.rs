@@ -6,10 +6,11 @@ use nekodrop_win_shell::chrome::{self, PixelRect};
 use std::rc::Rc;
 
 pub const WIFI: usize = 10;
+pub const AUDIO: usize = 9;
 pub const RAIL: f32 = 48.;
 pub const HOME: f32 = 420. + RAIL;
 pub const FULL: f32 = 728.;
-const ITEMS: [(&str, &str); 10] = [
+const ITEMS: [(&str, &str); 11] = [
     ("nav.home", "\u{e80f}"),
     ("set.tab.general", "\u{e713}"),
     ("set.tab.network", "\u{e774}"),
@@ -20,9 +21,28 @@ const ITEMS: [(&str, &str); 10] = [
     ("set.tab.hardware", "\u{e7f4}"),
     ("set.tab.updates", "\u{e946}"),
     ("set.tab.mcp", "\u{e945}"),
+    ("set.tab.audio", "\u{e767}"),
 ];
 pub fn title(i: usize) -> String {
     ITEMS.get(i+1).map(|v|L::t(v.0)).unwrap_or_default()
+}
+
+/// Tabs that belong to AirDrop, the Wi-Fi takeover or upstream updates. They
+/// are not shown or routable in a LAN-sharing-only installation.
+pub(crate) fn hidden_in_lan_only(tab: usize) -> bool {
+    matches!(tab, 6 | 7 | WIFI)
+}
+
+pub(crate) fn tab_allowed(tab: usize, lan_only: bool) -> bool {
+    !(lan_only && hidden_in_lan_only(tab))
+}
+
+fn nav_item_visible(item: usize, show_mcp: bool, lan_only: bool) -> bool {
+    if item == 9 && !show_mcp {
+        return false;
+    }
+    item.checked_sub(1)
+        .is_none_or(|tab| tab_allowed(tab, lan_only))
 }
 
 #[derive(Clone, Default)]
@@ -307,16 +327,12 @@ impl Ui {
         }
     }
     pub(super) fn finish_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.nav.parent.clone() else {
-            return;
-        };
-        w.defer(cx, move |w, cx| {
-            let _ = parent.update(cx, |s, cx| {
-                s.navigate(None, w, cx);
-                s.nav.editor = None;
-                cx.notify();
-            });
-        });
+        // Settings now live in their own window. Save/cancel/done closes that
+        // window; the separate home window and its auto-hide state are not
+        // turned into a settings page anymore.
+        self.flush_editor(cx);
+        w.remove_window();
+        cx.notify();
     }
     pub(super) fn flush_editor(&self, cx: &mut App) {
         if let Some(ed) = &self.nav.editor {
@@ -324,6 +340,11 @@ impl Ui {
         }
     }
     pub(super) fn navigate(&mut self, to: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        let to = if nekodrop_core::lan_only::active() {
+            to.filter(|tab| tab_allowed(*tab, true))
+        } else {
+            to
+        };
         if self.nav.tab == to {
             return;
         }
@@ -418,6 +439,11 @@ impl Ui {
                 let _=me.update(cx,|s,cx|s.navigate(if show{s.state.apps.find(live::race::WORKER)}else{None},win,cx));
             });
         }
+        if self.page == Main && self.nav.tab.is_none() {
+            // The home window is fully independent: no settings rail, no
+            // hamburger and no hidden sidebar reserve. It uses the full width.
+            return self.main_view(root, width, height, w, cx);
+        }
         let wide = self.nav.tab.is_some();
         let menu = at(if skin::mac() { 64. } else { 10. }, 5., 32., 30.)
             .rounded(px(7.))
@@ -475,13 +501,29 @@ impl Ui {
             ((rail - 80.) / 96.).clamp(0., 1.) * if self.nav.pages.is_some() { 1. } else { reveal };
         let show_mcp = self.demo || mcp::installed();
         let app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
-        let rows = 10. + (show_mcp as u8 as f32) + app_tabs.len() as f32;
+        let lan_only = nekodrop_core::lan_only::active();
+        let items: Vec<usize> = (0..ITEMS.len())
+            .chain([WIFI + 1])
+            .chain(app_tabs.iter().map(|t| t.0))
+            .filter(|&i| i != 0 && nav_item_visible(i, show_mcp, lan_only))
+            .collect();
+        let rows = items.len() as f32;
         let rail_height=height.max(88.+19.*rows);
         let step = ((height - 88.) / rows).clamp(19., 43.);
         let h = (step - 4.).clamp(18., 38.);
         let gap = ((height - 48. - rows * step) / 3.).clamp(0., 12.);
         let pos = |i: usize| {
-            if i == 8 || i == WIFI + 1 {
+            if wide || lan_only {
+                let slot = items.iter().position(|x| *x == i).unwrap_or(0) as f32;
+                50. + step * slot
+                    + if slot > 0. { gap } else { 0. }
+                    + if slot >= 5. { gap } else { 0. }
+            } else if i == AUDIO + 1 {
+                // Keep the audio tab after the app tabs in the original
+                // bottom-pinned layout, without changing any legacy slot.
+                50. + step * (8. + (show_mcp as u8 as f32) + app_tabs.len() as f32)
+                    + 2. * gap
+            } else if i == 8 || i == WIFI + 1 {
                 rail_height - 10. - if i == 8 { 2. } else { 1. } * step
             } else {
                 50. + step * if i == 9 { 8. } else if i > WIFI+1 {8. + (show_mcp as u8 as f32) + app_tabs.iter().position(|t|t.0==i).unwrap_or(0) as f32} else { i as f32 }
@@ -518,14 +560,26 @@ impl Ui {
                     .bg(rgb(TEAL)),
             );
         if gap >= 6. {
-            for i in [1, 5, 8] {
+            let cuts: Vec<usize> = if wide || lan_only {
+                // `pos` takes the original item id, not the compact slot index.
+                let mut cuts = Vec::new();
+                if items.contains(&5) {
+                    cuts.push(5);
+                }
+                if !lan_only && items.contains(&8) {
+                    cuts.push(8);
+                }
+                cuts
+            } else {
+                vec![1, 5, 8]
+            };
+            for i in cuts {
                 bar = bar
                     .child(at(16., pos(i) - gap / 2. - 3., (rail - 32.).max(24.), 1.).bg(rgb(EDGE)))
             }
         }
         let mut hint = None;
-        for i in (0..ITEMS.len()).chain([WIFI+1]).chain(app_tabs.iter().map(|t|t.0)) {
-            if i == 9 && !show_mcp {continue;}
+        for &i in &items {
             let (label, glyph) = if let Some((_,name,icon))=app_tabs.iter().find(|t|t.0==i){
                 (name.clone(),*icon)
             } else if i == WIFI + 1 {
@@ -586,7 +640,19 @@ impl Ui {
                 );
             }
             let button = press(row, 124000 + i, cx, move |s, w, cx| {
-                s.navigate(i.checked_sub(1), w, cx)
+                if s.page == Main && s.nav.tab.is_none() {
+                    // The home context stays a home window. Any settings entry
+                    // in its rail opens the separate settings window.
+                    if i != 0 {
+                        s.open_tab(Settings, Some(i - 1), cx);
+                    }
+                } else if i == 0 && s.page == Main && s.nav.tab.is_some() {
+                    // The home entry in the settings window opens/focusses the
+                    // independent home window.
+                    s.open(Main, cx);
+                } else {
+                    s.navigate(i.checked_sub(1), w, cx)
+                }
             })
             .on_hover(cx.listener(move |s, on: &bool, _, cx| {
                 if *on && s.nav.hot != Some(i) {
@@ -816,5 +882,23 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn lan_only_hides_hardware_updates_and_wifi_navigation() {
+        for hidden in [6, 7, super::WIFI] {
+            assert!(!super::tab_allowed(hidden, true));
+            assert!(super::tab_allowed(hidden, false));
+        }
+        assert!(super::tab_allowed(8, true));
+        for hidden in [7, 8, super::WIFI + 1] {
+            assert!(!super::nav_item_visible(hidden, true, true));
+            assert!(super::nav_item_visible(hidden, true, false));
+        }
+        assert!(super::nav_item_visible(1, true, true));
+        assert!(super::nav_item_visible(9, true, true));
+        assert!(!super::nav_item_visible(9, false, true));
+        assert!(super::nav_item_visible(super::AUDIO + 1, true, true));
+        assert!(super::nav_item_visible(super::AUDIO + 1, true, false));
+        assert!(super::nav_item_visible(12, true, true));
     }
 }

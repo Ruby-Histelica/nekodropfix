@@ -68,6 +68,9 @@ impl Ui {
         .detach()
     }
     pub fn apply(&mut self, state: Snapshot) {
+        if !state.name.trim().is_empty() {
+            self.audio_link.set_name(&state.name);
+        }
         if !self.demo {
             self.still=self.frozen || state.reduced_motion;
             if self.still {
@@ -75,7 +78,7 @@ impl Ui {
                 self.peer_glide=Default::default();
             }
         }
-        if !self.demo && self.state.update_tag != state.update_tag {
+        if !self.demo && !nekodrop_core::lan_only::active() && self.state.update_tag != state.update_tag {
             self.banner = state.update_tag.is_some();
         }
         if self.page == Settings && self.state.version == 0 && state.version != 0 {
@@ -155,7 +158,8 @@ impl Ui {
     pub fn pick(&self, id: Option<String>) {
         let Some(l) = self.live.clone() else { return };
         std::thread::spawn(move || {
-            if let Some(paths) = rfd::FileDialog::new().pick_files() {
+            let picked = rfd::FileDialog::new().pick_files();
+            if let Some(paths) = picked {
                 let files = paths
                     .into_iter()
                     .map(|p| p.to_string_lossy().into_owned())

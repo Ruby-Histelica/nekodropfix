@@ -9,6 +9,7 @@ pub mod device_roster;
 pub mod firmware;
 pub mod history;
 pub mod identity;
+pub mod lan_only;
 pub mod l10n;
 mod l10n_strings;
 pub mod media_and_folders;

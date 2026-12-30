@@ -32,6 +32,7 @@ impl Ui {
         }
         self.prefs.general.focus=Some(cx.focus_handle());
         if self.tab==6{self.fetch_cards()}
+        if self.tab==navigation::AUDIO{self.audio_refresh(cx)}
         self.prefs.shop.source = Some(Edit::make(cx, String::new(), false));
         self.prefs.headers = Some([
             Edit::make(cx, self.state.client_info.clone(), false),

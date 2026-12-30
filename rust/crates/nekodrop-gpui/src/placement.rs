@@ -24,7 +24,7 @@ pub(super) fn tray_gap(scale: f32) -> i32 {
 fn layout(
     area: PixelRect,
     scale: f32,
-    edge: u32,
+    _edge: u32,
     width: f32,
     height: f32,
     main: bool,
@@ -32,17 +32,16 @@ fn layout(
     let gap = if main { tray_gap(scale) } else { 0 };
     let w = ((width * scale).round() as i32).min((area.width() - gap * 2).max(1));
     let h = ((height * scale).round() as i32).min((area.height() - gap * 2).max(1));
+    // The home window is always the bottom-right transient panel, regardless
+    // of which screen edge hosts the taskbar. Other transient windows remain
+    // centered as before.
     let left = if !main {
         area.left + (area.width() - w) / 2
-    } else if edge == 0 {
-        area.left + gap
     } else {
         area.right - gap - w
     };
     let top = if !main {
         area.top + (area.height() - h) / 2
-    } else if edge == 1 {
-        area.top + gap
     } else {
         area.bottom - gap - h
     };
@@ -102,8 +101,42 @@ pub(super) fn present(hwnd: isize) {
 // GPUI can fall back to a centered initial placement on another DPI.
 // Show the already-positioned native popup without replaying that placement.
 pub fn show_main(win: &Window, cx: &mut App) {
+    show_main_window(win, cx, false)
+}
+
+/// The standalone home window stays above normal applications. Settings still
+/// use show_main and remain an ordinary centered window.
+pub fn show_home(win: &Window, cx: &mut App) {
+    show_main_window(win, cx, true)
+}
+
+/// Reapply HWND_TOPMOST without moving, resizing, showing or activating.
+/// Called periodically while home is alive so another always-on-top app cannot
+/// permanently bury the home window by later taking the topmost band.
+pub fn ensure_home_topmost(win: &Window) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let hwnd = handle(win);
+    if hwnd != 0 {
+        unsafe {
+            SetWindowPos(
+                hwnd as _,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn show_main_window(win: &Window, cx: &mut App, topmost: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+        SetWindowPos,
     };
     let hwnd = handle(win);
     cx.foreground_executor()
@@ -120,7 +153,7 @@ pub fn show_main(win: &Window, cx: &mut App) {
                     }
                     SetWindowPos(
                         hwnd as _,
-                        HWND_TOP,
+                        if topmost { HWND_TOPMOST } else { HWND_TOP },
                         0,
                         0,
                         0,
@@ -529,7 +562,7 @@ impl Ui {
 mod tests {
     use super::{PixelRect, fluent, layout};
     #[test]
-    fn dock_all_edges_negative_monitor_and_short_displays() {
+    fn main_window_is_bottom_right_on_all_edges_negative_monitor_and_short_displays() {
         let a = PixelRect {
             left: -1920,
             top: -80,
@@ -540,22 +573,8 @@ mod tests {
             for e in 0..4 {
                 let r = layout(a, factor, e, 420., 700., true);
                 let gap = (12. * factor).round() as i32;
-                assert_eq!(
-                    if e == 0 {
-                        r.left - a.left
-                    } else {
-                        a.right - r.right
-                    },
-                    gap
-                );
-                assert_eq!(
-                    if e == 1 {
-                        r.top - a.top
-                    } else {
-                        a.bottom - r.bottom
-                    },
-                    gap
-                );
+                assert_eq!(a.right - r.right, gap);
+                assert_eq!(a.bottom - r.bottom, gap);
                 assert_eq!(r.height(), ((700. * factor) as i32).min(930 - gap * 2));
             }
         }

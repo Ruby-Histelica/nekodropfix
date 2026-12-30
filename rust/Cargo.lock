@@ -4202,6 +4202,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nekodrop-audio-link"
+version = "0.1.0"
+dependencies = [
+ "if-addrs",
+ "serde",
+ "serde_json",
+ "uuid",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "nekodrop-cli"
 version = "0.1.0"
 dependencies = [
@@ -4335,6 +4346,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "gpui",
+ "nekodrop-audio-link",
  "nekodrop-contracts",
  "nekodrop-core",
  "nekodrop-localsend",

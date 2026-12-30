@@ -8,6 +8,12 @@ fn string<'a>(v: &'a Value, k: &str) -> &'a str {
 fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
+#[derive(Clone, Copy)]
+enum WifiAudioAction {
+    Connect,
+    StopSending,
+    DisconnectReceiving,
+}
 fn command(plugin: &str, source: &str, action: &Value, peer: Option<&str>) -> Value {
     json!({"pluginId":plugin,"source":source,"actionId":action["id"],"peerId":peer})
 }
@@ -155,10 +161,40 @@ impl Ui {
         };
         let pinned=device["isDefault"]==true;
         let device_id=peer.clone();
-        let height = 44. + if actions.is_empty(){0.}else{9. + actions.len() as f32 * 32.};
-        let toggle=at(6.,6.,222.,32.)
-            .child(icon(15.,16.,if pinned{"\u{e734}"}else{"\u{e735}"},12.,if pinned{SUB}else{TEAL}))
-            .child(txt(32.,16.,187.,nekodrop_core::l10n::L::t(if pinned{"def.unsetMenu"}else{"def.setMenu"}),12.,INK));
+        let link_status=self.audio_link.status();
+        let device_ip=device["address"].as_str().and_then(audio::ipv4_from_address);
+        // Only an endpoint advertised by another NekoDrop audio receiver gets
+        // the Wi-Fi audio entry. Another PC on LocalSend/Quick Share (or a
+        // phone) must not be offered a channel it does not implement. An
+        // already active send/receive also keeps its Disconnect entry even if
+        // the receiver advertisement happens to be absent from this snapshot.
+        let known_peer=device_ip.is_some_and(|ip| link_status.peers.iter().any(|p| {
+                matches!(p.addr.ip(),std::net::IpAddr::V4(v) if v==ip)
+            }));
+        let sending=device_ip.is_some_and(|ip| {
+            link_status.sender_target.as_ref().is_some_and(|target| {
+                matches!(target.addr.ip(),std::net::IpAddr::V4(v) if v==ip)
+            })
+        });
+        let receiving=device_ip.is_some_and(|ip| {
+            audio::ipv4_from_address(&link_status.receiver_from)==Some(ip)
+        });
+        let wifi_action=if sending {
+            Some(WifiAudioAction::StopSending)
+        } else if receiving {
+            Some(WifiAudioAction::DisconnectReceiving)
+        } else if known_peer {
+            Some(WifiAudioAction::Connect)
+        } else {
+            None
+        };
+        let device_name=device["name"].as_str().unwrap_or_default().to_owned();
+        let bluetooth_connected=wifi_action.is_none()
+            && audio::bluetooth_connected_match(&self.audio.devices,&device_name);
+        let bluetooth_phone=wifi_action.is_none()
+            && (device["deviceKind"]=="phone" || bluetooth_connected);
+        let audio_shift=if wifi_action.is_some()||bluetooth_phone{36.}else{0.};
+        let height = 44. + audio_shift + if actions.is_empty(){0.}else{9. + actions.len() as f32 * 32.};
         let mut panel = panel(
             x.min(w - 241.).max(5.),
             y.min(h - height - 6.).max(6.),
@@ -168,12 +204,53 @@ impl Ui {
             CARD,
         )
         .shadow_lg()
-        .occlude()
-        .child(click(toggle,80999,cx,move|s,_,_|{
+        .occlude();
+        if let Some(action)=wifi_action {
+            let (glyph_key,color)=match action {
+                WifiAudioAction::Connect=>("audio.menu.connect",TEAL),
+                WifiAudioAction::StopSending=>("audio.menu.stop",SUB),
+                WifiAudioAction::DisconnectReceiving=>("audio.menu.wifiDisconnect",SUB),
+            };
+            let row=at(6.,6.,222.,32.)
+                .child(icon(15.,16.,"\u{e767}",12.,color))
+                .child(txt(32.,16.,187.,L::t(glyph_key),12.,INK));
+            let name=device_name.clone();
+            let ip=device_ip;
+            panel=panel.child(click(row,92490,cx,move|s,_,cx|{
+                s.plugin_peer=None;
+                match action {
+                    WifiAudioAction::Connect=>{
+                        if let Some(ip)=ip { s.audio_wifi_send_ip(name.clone(),ip,cx); }
+                    }
+                    WifiAudioAction::StopSending=>s.audio_wifi_stop(cx),
+                    WifiAudioAction::DisconnectReceiving=>{
+                        s.audio_wifi_disconnect_receiver(cx);
+                    }
+                }
+            }));
+        } else if bluetooth_phone {
+            let label=if bluetooth_connected{"audio.menu.btDisconnect"}else{"audio.menu.btReceive"};
+            let row=at(6.,6.,222.,32.)
+                .child(icon(15.,16.,"\u{e702}",12.,if bluetooth_connected{SUB}else{TEAL}))
+                .child(txt(32.,16.,187.,L::t(label),12.,INK));
+            let name=device_name;
+            panel=panel.child(click(row,92491,cx,move|s,_,cx|{
+                s.plugin_peer=None;
+                if bluetooth_connected {
+                    s.audio_bluetooth_disconnect(name.clone(),cx);
+                } else {
+                    s.audio_bluetooth_receive(name.clone(),cx);
+                }
+            }));
+        }
+        let toggle=at(6.,6.+audio_shift,222.,32.)
+            .child(icon(15.,16.,if pinned{"\u{e734}"}else{"\u{e735}"},12.,if pinned{SUB}else{TEAL}))
+            .child(txt(32.,16.,187.,nekodrop_core::l10n::L::t(if pinned{"def.unsetMenu"}else{"def.setMenu"}),12.,INK));
+        panel=panel.child(click(toggle,80999,cx,move|s,_,_|{
             s.plugin_peer=None;
             s.dispatch(Action::Transfer("toggle_default_device",json!({"deviceId":device_id})))
         }));
-        if !actions.is_empty(){panel=panel.child(at(9.,42.,218.,1.).bg(rgb(EDGE)));}
+        if !actions.is_empty(){panel=panel.child(at(9.,42.+audio_shift,218.,1.).bg(rgb(EDGE)));}
         for (i, a) in actions.iter().enumerate() {
             let text = format!(
                 "{}{}",
@@ -181,7 +258,7 @@ impl Ui {
                 string(a, "label")
             );
             let b =
-                at(6., 47. + 32. * i as f32, 222., 32.).child(txt(8., 16., 206., text, 12., INK));
+                at(6., 47. + audio_shift + 32. * i as f32, 222., 32.).child(txt(8., 16., 206., text, 12., INK));
             let args = command(id, "peer", a, Some(peer));
             panel = if a["enabled"] == true {
                 panel.child(click(b, 81000 + i, cx, move |s, _, _| {

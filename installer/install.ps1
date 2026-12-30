@@ -24,7 +24,16 @@
 # only AirDrop (with the radar view) for a new install. Every module's files are
 # always installed; modules.json only says which are on, so the plugin store
 # turns modules on and off without downloading anything.
-param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*')
+# -LanSharingOnly installs only the LAN sharing features. It uses Windows'
+# existing Wi-Fi driver and skips nekodrop's register-proxy driver, TAP
+# adapter, AirDrop radio and NekoDropService. A new install with -Modules auto
+# enables the non-Apple protocol modules; upgrades keep their current modules.
+# This is the explicit form of the AC 3165 lan-share-only install path.
+# It still makes a self-signed code-signing certificate trusted on this PC and
+# signs the sparse MSIX with it, because Windows only registers the Share
+# target / Explorer menu package when its signature is trusted (unless
+# Developer Mode happens to be enabled).
+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*', [switch]$LanSharingOnly)
 $ErrorActionPreference = 'Stop'
 
 # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
@@ -263,6 +272,11 @@ function Test-SupportedWifiCard($dev) {
 function Test-LanShareOnlyWifiCard($dev) {
   return ($null -ne $dev -and "$($dev.InstanceId)" -match '^PCI\\VEN_8086&DEV_3165(?=&|\\|$)')
 }
+# Explicit -LanSharingOnly wins on every card; without it only a PC whose sole
+# Wi-Fi card is the unsupported AC 3165 uses the LAN-share-only install.
+function Test-LanShareInstall([bool]$Requested, [bool]$HasSupportedCard, [bool]$HasAc3165) {
+  return $Requested -or (-not $HasSupportedCard -and $HasAc3165)
+}
 $Be211UnsupportedMessage = 'This PC has an Intel BE211 (PCI\VEN_8086&DEV_A840). It uses a WH radio and different firmware from the BE201; nekodrop does not support it.'
 $NoSupportedCard = 'This PC has no Wi-Fi card nekodrop supports (Intel AX201, AX200, AX203, AX210, AX211, AX411, 9560 on Qu, BE200/BE201 (experimental), Realtek RTL8821CE/RTL8852BE/RTL8852CE/RTL8922AE, or MediaTek MT7902/MT7920/MT7921/MT7922/MT7925/MT7927 (experimental)); nekodrop cannot run here.'
 $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/report.ps1'
@@ -375,6 +389,9 @@ function Select-BlockingNekoDropFirewallRules($rules, [string]$installDir) {
 # this list matches Modules.All and app/client/modules/*/plugin.json.
 $NekoModules = @('quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'relay', 'clash',
                  'themes', 'dragfloat', 'finder', 'radar', 'list', 'grid', 'appleidplus')
+# A fresh explicit LAN-sharing-only install starts with the non-Apple sharing
+# modules on. AirDrop has no module; Apple ID Plus is not part of LAN sharing.
+$LanShareDefaultModules = @('quickshare', 'huaweishare', 'xiaomi', 'localsend', 'mta', 'relay', 'radar')
 
 # Setup's -Modules auto: what an update keeps on. Nobody loses a part they had:
 # an install from before modules (no modules.json) keeps everything; one with
@@ -416,6 +433,14 @@ function Get-LanShareModules([string]$Spec) {
   if ($selected -notcontains 'xiaomi') { $selected += 'xiaomi' }
   $resolved = Resolve-NekoModules ($selected -join ',')
   return @($resolved.Chosen)
+}
+
+# For an explicit -LanSharingOnly install: a brand-new install starts with all
+# non-Apple LAN modules (AirDrop excluded), while an upgrade keeps its choices.
+function Get-ExplicitLanShareModules([string]$Spec) {
+  if ("$Spec".Trim() -eq '') { $Spec = $LanShareDefaultModules -join ',' }
+  # Apple ID Plus is AirDrop-only and its files are not installed in LAN-only mode.
+  return @((Resolve-NekoModules $Spec).Chosen | Where-Object { $_ -ne 'appleidplus' })
 }
 
 function Get-NekoPayloadFiles([string]$Root) {
@@ -971,6 +996,19 @@ if ($SelfTest) {
   if (Test-LanShareOnlyWifiCard (Dev 'PCI\VEN_8086&DEV_31650&SUBSYS_44108086' 'Intel AC 3165')) { $fail += '5-digit DEV_31650 matched as AC 3165' }
   if (((Get-LanShareModules '') -join ',') -ne 'xiaomi,radar') { $fail += 'LAN-only install does not include Xiaomi Share' }
   if (((Get-LanShareModules 'quickshare,radar') -join ',') -ne 'quickshare,xiaomi,radar') { $fail += 'LAN-only install did not preserve selected modules' }
+  if (-not (Test-LanShareInstall $true $true $false)) { $fail += 'explicit LAN-sharing-only install was ignored on a supported card' }
+  if (Test-LanShareInstall $false $true $false) { $fail += 'a supported card became LAN-only without an explicit request' }
+  if (-not (Test-LanShareInstall $false $false $true)) { $fail += 'Intel AC 3165 lost its automatic LAN-only install' }
+  if (Test-LanShareInstall $false $false $false) { $fail += 'an unsupported non-AC3165 card became LAN-only automatically' }
+  if (-not (Test-LanShareInstall $true $false $false)) { $fail += 'explicit LAN-sharing-only install required an AirDrop-capable card' }
+  $lanDefaults = @(Get-ExplicitLanShareModules '')
+  if (($lanDefaults -join ',') -ne 'quickshare,huaweishare,xiaomi,localsend,mta,relay,radar') {
+    $fail += "explicit LAN-only defaults changed: $($lanDefaults -join ',')"
+  }
+  if ($lanDefaults -contains 'appleidplus') { $fail += 'explicit LAN-only install enabled Apple ID Plus' }
+  if (((Get-ExplicitLanShareModules 'localsend,radar') -join ',') -ne 'localsend,radar') {
+    $fail += 'explicit LAN-only install did not preserve selected modules'
+  }
   # -Modules auto: an update never takes away what an install had.
   $autoDir = Join-Path ([IO.Path]::GetTempPath()) "nekodrop-auto-selftest-$PID"
   New-Item -ItemType Directory -Force $autoDir | Out-Null
@@ -1129,9 +1167,14 @@ $lanShareOnly = $false
 
 $pnpAll = @(Get-PnpDevice -PresentOnly)
 $supportedCards = @($pnpAll | Where-Object { Test-SupportedWifiCard $_ })
-$lanShareOnly = (-not $supportedCards.Count) -and [bool]($pnpAll | Where-Object { Test-LanShareOnlyWifiCard $_ } | Select-Object -First 1)
+$hasAc3165 = [bool]($pnpAll | Where-Object { Test-LanShareOnlyWifiCard $_ } | Select-Object -First 1)
+$lanShareOnly = Test-LanShareInstall ([bool]$LanSharingOnly) ($supportedCards.Count -gt 0) $hasAc3165
 if ($lanShareOnly) {
-  'Intel AC 3165: LAN sharing only, retaining Windows Wi-Fi.'
+  if ($LanSharingOnly) {
+    'LAN sharing only requested: Windows keeps the Wi-Fi driver; no AirDrop driver, TAP adapter or NekoDropService will be installed.'
+  } else {
+    'Intel AC 3165: LAN sharing only, retaining Windows Wi-Fi.'
+  }
 } elseif (-not $supportedCards.Count) {
   $cnviWifi7 = $pnpAll | Where-Object { Test-UnportedCnviRadio $_ } | Select-Object -First 1
   if ($cnviWifi7) { throw (Format-CnviWifi7Message $cnviWifi7) }
@@ -1217,7 +1260,10 @@ if ("$Modules".Trim() -eq 'auto') {
   $Modules = $auto.Spec
   "  modules: $($auto.Why)"
 }
-if ($lanShareOnly) { $Modules = (Get-LanShareModules $Modules) -join ',' }
+if ($lanShareOnly) {
+  $Modules = if ($LanSharingOnly) { (Get-ExplicitLanShareModules $Modules) -join ',' }
+             else { (Get-LanShareModules $Modules) -join ',' }
+}
 $moduleSet = Resolve-NekoModules $Modules
 "  modules: $(if ($moduleSet.Chosen) { $moduleSet.Chosen -join ', ' } else { '(none)' })"
 Step "copy to $Target" {
@@ -1260,11 +1306,23 @@ Step "copy to $Target" {
       Start-Sleep -Seconds 2
     }
   }
+  if ($lanShareOnly) {
+    # These files are never started by LAN sharing. Remove them from this
+    # install (and from a previous full install upgraded into LAN-only mode).
+    foreach ($unused in 'appleid', 'appleid-plus', 'awdl', 'driver', 'radio') {
+      $unusedPath = Join-Path $Target $unused
+      if (Test-Path -LiteralPath $unusedPath) {
+        Remove-Item -LiteralPath $unusedPath -Recurse -Force
+        "    removed unused AirDrop component: $unused"
+      }
+    }
+  }
   # Record which modules are on for the client (Modules.cs) and the plugin store.
   $modulesJson = [ordered]@{ modules = @($moduleSet.Chosen) } | ConvertTo-Json -Compress
   [IO.File]::WriteAllText((Join-Path $Target 'modules.json'), $modulesJson, (New-Object Text.UTF8Encoding $false))
   if ($lanShareOnly) {
-    [IO.File]::WriteAllText((Join-Path $Target 'lan-share-only'), 'Intel AC 3165: Windows native Wi-Fi; LAN share protocols only; AirDrop radio disabled.' + [Environment]::NewLine, (New-Object Text.UTF8Encoding $false))
+    $lanOnlyReason = if ($LanSharingOnly) { 'LAN sharing only requested: ' } else { 'Intel AC 3165: ' }
+    [IO.File]::WriteAllText((Join-Path $Target 'lan-share-only'), $lanOnlyReason + 'Windows native Wi-Fi; LAN share protocols only; AirDrop radio disabled.' + [Environment]::NewLine, (New-Object Text.UTF8Encoding $false))
   } else {
     Remove-Item -LiteralPath (Join-Path $Target 'lan-share-only') -Force -ErrorAction SilentlyContinue
   }
@@ -1446,6 +1504,50 @@ Step 'add the driver packages to the store (binds nothing)' {
 }
 
 }
+
+# The sparse MSIX carries both the Explorer context menu and the Windows
+# Share target (windows.shareTarget in installer/sparse/AppxManifest.xml).
+# LAN-only skips the AirDrop driver, but still needs the package signed by a
+# certificate this PC trusts; otherwise a fresh LAN-only install gets neither
+# the share tile nor the Explorer integration when Developer Mode is off.
+if ($lanShareOnly) {
+  Step 'sign the sparse Share target / Explorer menu package with a certificate made on this PC' {
+    $msix = Join-Path $Target 'shell\nekodrop-shell.msix'
+    $signtool = Join-Path $Source 'shell\signtool.exe'
+    if ((Test-Path $msix) -and (Test-Path $signtool)) {
+      $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $CertSubject `
+                -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable `
+                -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(10)
+      $public = Join-Path $env:TEMP ("nekodrop-share-" + [guid]::NewGuid().ToString('N') + '.cer')
+      try {
+        # Remove the previous public key before importing this one: the
+        # package is re-signed below, so sharing the same subject is intended.
+        foreach ($store in $TrustStores) {
+          Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item
+        }
+        Export-Certificate -Cert $cert -FilePath $public | Out-Null
+        foreach ($store in $TrustStores) { Import-Certificate -FilePath $public -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+        & $signtool sign /q /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
+        if ($LASTEXITCODE -ne 0) { throw "the sparse Share target package could not be signed ($LASTEXITCODE)" }
+        $v = Get-AuthenticodeSignature -LiteralPath $msix
+        if ($v.Status -ne 'Valid' -or $v.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+          throw "the sparse Share target package signature is not trusted ($($v.Status))"
+        }
+        # The old registration was signed by the certificate just replaced.
+        # The running client re-adds this signed sparse package on its next
+        # start, which registers the Share target and first-level Explorer menu.
+        Get-AppxPackage -AllUsers -Name nekodrop.shell -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue
+        "    Windows Share target package signed and ready for registration"
+      } finally {
+        Remove-Item -LiteralPath $public -Force -ErrorAction SilentlyContinue
+        Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+      }
+    } else {
+      "    shell\nekodrop-shell.msix or shell\signtool.exe is missing; Windows Share target is not installed"
+    }
+  }
+}
+
 'Network'
 if ($lanShareOnly) {
   '  TAP adapter skipped: LAN share protocols use the existing Windows network interface.'
@@ -1471,12 +1573,14 @@ Step 'firewall: AirDrop (link-local), OPPO Share, LocalSend, Quick Share, Huawei
     }
   } catch { }
   $common = @{ Group = $FirewallGroup; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = 'fe80::/64' }
-  # Three separated ranges so a 100-port Hyper-V/WinNAT excluded block (#30) cannot cover all of them.
-  New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop receiver' -Protocol TCP -LocalPort '8771-8779', '18771-18779', '28771-28779' | Out-Null
-  New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop discovery' -Protocol UDP -LocalPort 5353 | Out-Null
-  foreach ($engineExe in (Join-Path $Target 'nekodrop-engine.exe'), (Join-Path $Target 'nekodrop-airdrop.exe')) {
-    if (Test-Path -LiteralPath $engineExe) {
-      New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $engineExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
+  if (-not $lanShareOnly) {
+    # Three separated ranges so a 100-port Hyper-V/WinNAT excluded block (#30) cannot cover all of them.
+    New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop receiver' -Protocol TCP -LocalPort '8771-8779', '18771-18779', '28771-28779' | Out-Null
+    New-NetFirewallRule @common -DisplayName 'nekodrop AirDrop discovery' -Protocol UDP -LocalPort 5353 | Out-Null
+    foreach ($engineExe in (Join-Path $Target 'nekodrop-engine.exe'), (Join-Path $Target 'nekodrop-airdrop.exe')) {
+      if (Test-Path -LiteralPath $engineExe) {
+        New-NetFirewallRule -Group $FirewallGroup -DisplayName 'nekodrop AirDrop engine' -Direction Inbound -Action Allow -Profile Any -Program $engineExe -RemoteAddress 'fe80::/64', 'LocalSubnet' | Out-Null
+      }
     }
   }
   $lan = @{ Group = $FirewallGroup; Direction = 'Inbound'; Action = 'Allow'; Profile = 'Any'; RemoteAddress = 'LocalSubnet' }
@@ -1485,6 +1589,8 @@ Step 'firewall: AirDrop (link-local), OPPO Share, LocalSend, Quick Share, Huawei
   # LocalSend (protocol v2): HTTPS server and multicast discovery on 53317.
   New-NetFirewallRule @lan -DisplayName 'nekodrop LocalSend' -Protocol TCP -LocalPort 53317 | Out-Null
   New-NetFirewallRule @lan -DisplayName 'nekodrop LocalSend discovery' -Protocol UDP -LocalPort 53317 | Out-Null
+  # NekoDrop Wi-Fi audio channel: LAN discovery and raw PCM over one UDP port.
+  New-NetFirewallRule @lan -DisplayName 'nekodrop Wi-Fi audio' -Protocol UDP -LocalPort 39876 | Out-Null
   # Quick Share stays opt-in in the UI; the worker binds only a local IPv4 interface.
   New-NetFirewallRule @lan -DisplayName 'nekodrop Quick Share' -Protocol TCP -LocalPort 53318 | Out-Null
   New-NetFirewallRule @lan -DisplayName 'nekodrop Quick Share discovery' -Protocol UDP -LocalPort 5353 | Out-Null

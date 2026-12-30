@@ -44,7 +44,14 @@ Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
 [CustomMessages]
 Mcp=AI assistant (MCP)
+LanOnly=LAN sharing only (keep Windows Wi-Fi; no AirDrop)
 zh.Mcp=AI 助手 (MCP)
+zh.LanOnly=仅局域网互传（保留 Windows Wi-Fi，不启用 AirDrop）
+en.LanOnly=LAN sharing only (keep Windows Wi-Fi; no AirDrop)
+zht.LanOnly=僅區域網路互傳（保留 Windows Wi-Fi，不啟用 AirDrop）
+LanOnlyInstalling=Installing LAN sharing only; Windows Wi-Fi stays untouched (AirDrop is not installed)…
+zh.LanOnlyInstalling=正在安装仅局域网互传组件，保留 Windows Wi-Fi，不安装 AirDrop…
+zht.LanOnlyInstalling=正在安裝僅區域網路互傳元件，保留 Windows Wi-Fi，不安裝 AirDrop…
 zht.Mcp=AI 助手 (MCP)
 ServiceDisabled=nekodrop was updated. AirDrop is paused because its Windows service is disabled.%n%nTo use it again, set nekodrop AirDrop to Automatic and start it in Windows Services.
 zh.ServiceDisabled=nekodrop 已更新。Windows 服务仍处于禁用状态，AirDrop 暂停使用。%n%n如需恢复，请在 Windows「服务」中把 nekodrop AirDrop 的启动类型改为「自动」并启动。
@@ -102,6 +109,9 @@ uk.ServiceDisabled=nekodrop оновлено. AirDrop призупинено, б
 Name: "mcp"; Description: "{cm:Mcp}"
 #endif
 Name: "desktop"; Description: "{cm:Desktop}"
+; Opt-in: do not install the register-proxy driver, TAP, or AirDrop service.
+; Other protocols use Windows' native Wi-Fi / LAN as usual.
+Name: "lanonly"; Description: "{cm:LanOnly}"; Flags: unchecked
 
 [Files]
 #ifdef WpfRollback
@@ -117,7 +127,7 @@ Source: "..\build\stage\*"; Excludes: "nekodrop-mcp.exe"; DestDir: "{tmp}\nekodr
 Name: "{autoprograms}\nekodrop\nekodrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"
 Name: "{autodesktop}\nekodrop"; Filename: "{app}\nekodrop.exe"; AppUserModelID: "nekodrop.app"; Tasks: desktop
 ; One-click rollback: gives the Wi-Fi card back to Intel's driver (restore.ps1).
-Name: "{autoprograms}\nekodrop\nekodrop - restore Windows Wi-Fi"; Filename: "{app}\restore.cmd"; IconFilename: "{sys}\netshell.dll"; IconIndex: 0
+Name: "{autoprograms}\nekodrop\nekodrop - restore Windows Wi-Fi"; Filename: "{app}\restore.cmd"; IconFilename: "{sys}\netshell.dll"; IconIndex: 0; Check: NotLanShareOnlyInstall
 ; Diagnostic report for bug reports: logs and system details, redacted (report.ps1).
 Name: "{autoprograms}\nekodrop\nekodrop - diagnostic report"; Filename: "{app}\report.cmd"; IconFilename: "{sys}\imageres.dll"; IconIndex: 76
 
@@ -158,11 +168,23 @@ begin
       Result := True;
 end;
 
+// True when setup was asked to keep Windows' Wi-Fi driver and install only
+// the LAN sharing modules. Works silently via /LANONLY or with the task.
+function LanSharingOnlyRequested: Boolean;
+begin
+  Result := CommandLineHas('/LANONLY') or WizardIsTaskSelected('lanonly');
+end;
+
 // True when modules.json (written by install.ps1 just now) lists Clash TUN switching.
 // AC 3165 LAN-share-only installs keep the native Wi-Fi driver and skip AirDrop.
 function LanShareOnlyInstall: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\lan-share-only'));
+end;
+
+function NotLanShareOnlyInstall: Boolean;
+begin
+  Result := not LanShareOnlyInstall;
 end;
 
 function GetClientParameters(Param: String): String;
@@ -200,6 +222,7 @@ var
   Err: String;
   LogPath: String;
   LaunchArgs: String;
+  InstallArgs: String;
   StartType: Cardinal;
   Watcher: String;
   WatcherCode: Integer;
@@ -211,8 +234,10 @@ begin
   if FileExists(Watcher) then
     if (not ExecAsOriginalUser(Watcher, '--stop', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, WatcherCode)) or
         (WatcherCode <> 0) then
-      Log('Could not signal the previous Clash TUN watcher.');
+  Log('Could not signal the previous Clash TUN watcher.');
   WizardForm.StatusLabel.Caption := CustomMessage('Installing');
+  if LanSharingOnlyRequested then
+    WizardForm.StatusLabel.Caption := CustomMessage('LanOnlyInstalling');
   LogPath := ExpandConstant('{commonappdata}\nekodrop\install.log');
   // The files are copied by now, so the bar stood full and still for the half
   // minute or more the driver, TAP and service take, and looked stuck (#45):
@@ -222,9 +247,12 @@ begin
   if not FileExists(PowerShell) then
     PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   try
+    InstallArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\nekodrop-stage\install.ps1') +
+        '" -Target "' + ExpandConstant('{app}') + '" -Modules auto';
+    if LanSharingOnlyRequested then
+      InstallArgs := InstallArgs + ' -LanSharingOnly';
     if not Exec(PowerShell,
-        '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\nekodrop-stage\install.ps1') +
-        '" -Target "' + ExpandConstant('{app}') + '" -Modules auto',
+        InstallArgs,
         '', SW_HIDE, ewWaitUntilTerminated, Code) then
       Code := -1;
   finally
@@ -247,7 +275,7 @@ begin
   else
   begin
     // Clash TUN switching stays on after an update when the plugin store had it on.
-    if ClashModuleOn and FileExists(Watcher) then
+    if ClashModuleOn and FileExists(Watcher) and not LanSharingOnlyRequested then
       if not ExecAsOriginalUser(Watcher, '--enable', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code) then
         Log(Format('Could not enable the Clash TUN watcher (error %d).', [Code]));
     // The Wi-Fi recovery script disables the service; keep it that way (#199).

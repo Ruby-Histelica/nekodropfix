@@ -584,6 +584,7 @@ impl Ui {
         if self.tab==8 || i==8 {self.prefs.message.clear();}
         self.tab=i;
         if i==5 && self.prefs.shop.catalog.is_null(){self.fetch(cx)}
+        if i==navigation::AUDIO { self.audio_refresh(cx); }
         self.scroll=ScrollHandle::new();
         self.glide=Default::default();
         self.thumb_drag=None;
@@ -623,6 +624,12 @@ impl Ui {
         let footer_msg_w = (cancel_x - 24.).max(120.);
         let overflow=f32::from(self.scroll.max_offset().height);
         let thumb=(viewport*viewport/(viewport+overflow)).max(28.);
+        if self.tab == navigation::AUDIO && overflow <= 0. {
+            // Scroll metrics are written during layout, after this paint.
+            // Ask for one follow-up frame so the newly known thumb is drawn
+            // without requiring a mouse move first.
+            win.request_animation_frame();
+        }
         d = d.child(
             at(0., top, forms::WIDTH, viewport)
                 .id("cards")
@@ -631,18 +638,28 @@ impl Ui {
                 .child(cards.on_scroll_wheel(cx.listener(Self::wheel))),
         )
         .child(self.scrollbar(546., 5., top, viewport, thumb, cx));
-        if self.tab == 8 || self.tab >= apps::FIRST {
+        if self.tab == 8 || self.tab == navigation::AUDIO || self.tab >= apps::FIRST {
             if self.tab >= apps::FIRST {
                 d=self.app_footer(d,footer,cx);
             }else{
-                let message=if self.prefs.message.is_empty(){ L::t("mcp.immediate") }else{ self.prefs.message.clone() };
+                let message=if self.tab == navigation::AUDIO {
+                    if self.audio.wifi_message.is_empty() {
+                        self.audio.message.clone()
+                    } else {
+                        self.audio.wifi_message.clone()
+                    }
+                } else if self.prefs.message.is_empty() {
+                    L::t("mcp.immediate")
+                } else {
+                    self.prefs.message.clone()
+                };
                 d=d.child(txt(16.,footer+28.,402.,message,12.,SUB));
             }
             return root.child(d
                 .child(click(button(446.,footer+12.,90.,32.,L::t("mcp.done"),true),91207,cx,|s,w,cx|{
-                    if let Some(parent)=s.nav.parent.clone(){
-                        w.defer(cx,move|w,cx|{let _=parent.update(cx,|ui,cx|ui.navigate(None,w,cx));});
-                    }
+                    let _ = s;
+                    w.remove_window();
+                    cx.notify();
                 })));
         }
         d=d

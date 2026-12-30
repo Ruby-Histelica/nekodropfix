@@ -21,6 +21,7 @@ members = [
     "crates/nekodrop-media",
     "crates/nekodrop-win-platform",
     "crates/nekodrop-win-shell",
+    "crates/nekodrop-audio-link",
     "crates/nekodrop-desktop",
     "crates/nekodrop-plugin-host",
 ]

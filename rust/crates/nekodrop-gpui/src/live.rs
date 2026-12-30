@@ -608,7 +608,7 @@ async fn run(
                  Some(msg)=race_rx.recv()=>Input::Command(Some(Action::Race(msg))),
                  Some(event)=identity_rx.recv()=>event,
                  Some(event)=updates.recv()=>event,
-                 _=timer.tick()=>{if !settings.check_updates||updating||pending.is_some(){continue} Input::Command(Some(Action::BackgroundCheck))},
+                 _=timer.tick()=>{if nekodrop_core::lan_only::active()||!settings.check_updates||updating||pending.is_some(){continue} Input::Command(Some(Action::BackgroundCheck))},
                  ev=events.recv()=>Input::Frame(ev),
                  _=tick.tick()=>Input::Tick,
         Some(sig)=radio.events.recv()=>Input::Radio(sig),

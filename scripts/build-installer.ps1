@@ -117,13 +117,21 @@ if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
 
 'Explorer context menu (Windows 11 first level)'
 $shellBuild = "$repo\build\shellext"
+if (Test-Path -LiteralPath "$shellBuild\pkg") { Remove-Item -LiteralPath "$shellBuild\pkg" -Recurse -Force }
 New-Item -ItemType Directory -Force "$shellBuild\pkg\Assets" | Out-Null
 & $tools.Cl /nologo /utf-8 /O2 /EHsc /W4 /WX /LD /MT "$repo\app\shellext\shell.cpp" "/Fo$shellBuild\\" "/Fe$shellBuild\nekodrop-shell.dll" `
   /link /DEF:"$repo\app\shellext\shell.def" shell32.lib ole32.lib shlwapi.lib advapi32.lib user32.lib | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "context menu DLL build failed ($LASTEXITCODE)" }
 Copy-Item "$shellBuild\nekodrop-shell.dll" $stage
 Copy-Item "$repo\installer\sparse\AppxManifest.xml" "$shellBuild\pkg\"
-Copy-Item "$repo\app\assets\logo150.png" "$shellBuild\pkg\Assets\logo.png"
+Copy-Item "$repo\installer\sparse\Assets\*" "$shellBuild\pkg\Assets\" -Force
+$makePri = Join-Path (Split-Path $tools.SignTool) 'makepri.exe'
+& $makePri new /pr "$shellBuild\pkg" /cf "$repo\installer\sparse\priconfig.xml" /of "$shellBuild\resources.pri" /o | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'makepri failed' }
+# A sparse package's ShareTarget icons need a resources.pri for MRT asset
+# lookup. It must be inside the MSIX and in the external install directory.
+Copy-Item "$shellBuild\resources.pri" "$shellBuild\pkg\resources.pri" -Force
+Copy-Item "$shellBuild\resources.pri" "$stage\resources.pri" -Force
 $makeAppx = Join-Path (Split-Path $tools.SignTool) 'makeappx.exe'
 New-Item -ItemType Directory -Force "$stage\shell" | Out-Null
 & $makeAppx pack /o /nv /d "$shellBuild\pkg" /p "$stage\shell\nekodrop-shell.msix" | Out-Null

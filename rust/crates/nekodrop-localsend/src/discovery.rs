@@ -93,7 +93,8 @@ impl Engine {
         };
         if old.is_none_or(|p| p.model != model || p.name != name) {
             self.emit(
-                json!({"event":"peer","id":id,"name":name,"model":model,"protocol":PROTOCOL_NAME}),
+                json!({"event":"peer","id":id,"name":name,"model":model,"protocol":PROTOCOL_NAME,
+                    "address":from.to_canonical().to_string()}),
             );
         }
         let peer = Arc::new(Peer {

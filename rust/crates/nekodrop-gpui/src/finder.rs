@@ -19,7 +19,6 @@ const DOT_ZOOM: u32 = 0x28c840;
 /// reached through `Entity::update`.
 pub struct Finder {
     ui: Entity<Ui>,
-    parent: Ui,
     live: Option<live::Live>,
     _sync: Subscription,
 }
@@ -70,7 +69,6 @@ pub fn open(parent: &Ui, cx: &mut App) {
     state.recv_popup = None;
     state.quick_popup = None;
     state.mode = 2;
-    let owner = parent.clone();
     let (target, scale, _) = placement::target(620., 400., false);
     let bounds = Bounds::new(
         point(
@@ -102,7 +100,7 @@ pub fn open(parent: &Ui, cx: &mut App) {
                 state.watch(cx);
                 state
             });
-            cx.new(|cx| Finder::new(ui, owner, cx))
+        cx.new(|cx| Finder::new(ui, cx))
         },
     );
 }
@@ -127,7 +125,7 @@ pub fn close(cx: &mut App) {
 }
 
 impl Finder {
-    fn new(ui: Entity<Ui>, parent: Ui, cx: &mut Context<Self>) -> Self {
+    fn new(ui: Entity<Ui>, cx: &mut Context<Self>) -> Self {
         let live = ui.read(cx).live.clone();
         let sync = cx.observe(
             &ui,
@@ -141,7 +139,6 @@ impl Finder {
         .detach();
         Finder {
             ui,
-            parent,
             live,
             _sync: sync,
         }
@@ -289,15 +286,5 @@ impl Render for Finder {
                 .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(TINT)))
                 .child(grid),
         )
-        .child(click(
-            at(width - 30., height - 26., 20., 20.).child(icon(10., 10., "\u{e713}", 14., SUB)),
-            96012,
-            cx,
-            // FinderWindow.xaml.cs Settings_Click => ShowSettings("general");
-            // tab 0 of the settings page is 常规.
-            |s, _, cx| {
-                s.parent.open(Settings, cx);
-            },
-        ))
     }
 }

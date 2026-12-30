@@ -169,6 +169,13 @@ pub fn activate(saved: &str) -> bool {
 pub fn ui_face() -> &'static str {
     &catalog().families[SELECTED.get()]
 }
+/// Resolve a saved font choice without changing the thread-local selection.
+/// Native Direct2D surfaces need the same concrete family GPUI resolved for
+/// this snapshot (an empty/auto choice maps to the system UI family).
+pub fn resolved(saved: &str) -> &'static str {
+    let c = catalog();
+    &c.families[c.index(saved).unwrap_or(0)]
+}
 pub fn icon_face() -> &'static str {
     let icons = catalog().icons;
     if icons.is_empty() { ui_face() } else { icons }
@@ -223,5 +230,7 @@ mod tests {
         println!("Windows resolved: {:?}; icons: {}", c.families, icon_face());
         assert!(!ui_face().starts_with('.'));
         assert!(!icon_face().starts_with('.'));
+        assert_eq!(resolved(""), c.families[0]);
+        assert_eq!(resolved("__missing__"), c.families[0]);
     }
 }

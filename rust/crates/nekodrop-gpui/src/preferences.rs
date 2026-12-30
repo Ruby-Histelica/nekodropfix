@@ -273,6 +273,7 @@ impl Ui {
             5 => return self.store(cx),
             6 => return self.hardware_page(cx),
             8 => return self.mcp_page(cx),
+            9 => return self.audio_page(cx),
             i if i >= apps::FIRST => return self.app_page(cx),
             7 => {
                 let mut top = 16.;

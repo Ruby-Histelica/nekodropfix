@@ -82,6 +82,7 @@ pub(super) fn snapshot(s: &Settings, state: &Snapshot) -> ShellUiSnapshot {
         tray_icon_mode: s.tray_icon.clone(),
         allow_discoverable: s.discoverable,
         mode: state.wifi["mode"].as_str().unwrap_or("off").into(),
+        lan_only: nekodrop_core::lan_only::active(),
         auto_accept_mode: s.auto_accept_mode.clone(),
         finder_look: state.finder_look,
         drag_float_enabled: state.options.get(preferences::FLOAT_OPTION).copied().unwrap_or(false),
@@ -222,7 +223,7 @@ async fn drive(
  E::TrayQuit=>{host.stop();let _=cx.update(|cx|cx.quit());return}
  E::TrayLeftClick=>toggle=true,
  E::TrayOpenMain=>open=Some(Main),
- E::TrayOpenWifi=>open=Some(Wifi),E::TrayOpenSettings(target)=>{open=Some(Page::Settings);tab=Some(match target.as_str(){"network"=>1,"appleid"=>2,"share"|"mta"=>3,"plugins"=>4,"store"=>5,"advanced"|"hardware"=>6,"about"|"updates"=>7,_=>0})},
+ E::TrayOpenWifi=>{if !nekodrop_core::lan_only::active(){open=Some(Wifi)}},E::TrayOpenSettings(target)=>{open=Some(Page::Settings);let tab_index=match target.as_str(){"network"=>1,"appleid"=>2,"share"|"mta"=>3,"plugins"=>4,"store"=>5,"advanced"|"hardware"=>6,"about"|"updates"=>7,_=>0};tab=Some(if crate::navigation::tab_allowed(tab_index,nekodrop_core::lan_only::active()){tab_index}else{0})},
  E::TrayPluginAction{plugin_id,action_id}=>l.send(Action::PluginAction(json!({"source":"tray","pluginId":plugin_id,"actionId":action_id}))),
  E::TrayRunReport=>l.send(Action::Report),
  E::TrayToggleDiscoverable(on)=>l.send(Action::Settings(json!({"Discoverable":on}))),
@@ -268,7 +269,7 @@ async fn drive(
          Some(ToastAction::Link(url))=>{let _=cx.update(|cx|cx.open_url(&url));}
          Some(ToastAction::Folder(path))=>{let _=std::process::Command::new("explorer.exe").arg(path).spawn();}
          Some(ToastAction::Copy(record))=>{std::thread::spawn(move || copy_received(record));}
-         Some(ToastAction::Update)=>{open=Some(Settings);tab=Some(7);}
+         Some(ToastAction::Update)=>{if !nekodrop_core::lan_only::active(){open=Some(Settings);tab=Some(7);}}
          _=>open=Some(Main),
      }
  } else {
@@ -287,7 +288,10 @@ async fn drive(
                     .windows()
                     .iter()
                     .filter_map(|h| h.downcast::<Ui>())
-                    .find(|h| h.read(cx).is_ok_and(|s| s.page == Main));
+                    .find(|h| {
+                        h.read(cx)
+                            .is_ok_and(|s| s.page == Main && s.nav.tab.is_none())
+                    });
                 if main_was_open && main.is_none() {
                     main_closed = Some(Instant::now());
                 }
@@ -304,7 +308,7 @@ async fn drive(
                             if s.panel.shown.elapsed() > Duration::from_millis(600) {
                                 s.close_panel(w, cx);
                             } else if s.panel.closing.is_none() {
-                                placement::show_main(w,cx);
+                                placement::show_home(w,cx);
                             }
                         });
                     } else if main_closed
@@ -319,7 +323,10 @@ async fn drive(
                             .windows()
                             .iter()
                             .filter_map(|h| h.downcast::<Ui>())
-                            .find(|h| h.read(cx).is_ok_and(|u| u.page == Main))
+                            .find(|h| {
+                                h.read(cx)
+                                    .is_ok_and(|u| u.page == Main && u.nav.tab.is_none())
+                            })
                         {
                             let _ = h.update(cx, |_, w, _| w.remove_window());
                         }

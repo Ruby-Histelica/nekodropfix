@@ -4,6 +4,9 @@ use radar::{arc, disc, node, pointer};
 fn default_badge(x:f32,y:f32)->Div{
     disc(x,y,8.,TEAL).border(px(1.5)).border_color(rgb(BG)).child(icon(6.5,6.5,"\u{e735}",8.,ON_ACCENT))
 }
+fn audio_badge(x:f32,y:f32,glyph:&'static str)->Div{
+    disc(x,y,8.,TEAL).border(px(1.5)).border_color(rgb(BG)).child(icon(6.5,6.5,glyph,8.,ON_ACCENT))
+}
 pub(super) fn field<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
@@ -146,6 +149,7 @@ impl Ui {
             };
             let progress = track.map_or(0., |t| t.value(receiving, !animated));
             let status=peer_status(p).into_owned();
+            let audio_glyph=self.audio_indicator_glyph(p);
             if animated
                 && ((radar
                     && (waiting && offer < 2.4
@@ -228,6 +232,7 @@ impl Ui {
                     ));
                 }
                 if p["isDefault"]==true {item=item.child(default_badge(56.+19.*scale,29.-19.*scale));}
+                if let Some(glyph)=audio_glyph { item=item.child(audio_badge(56.-19.*scale,29.-19.*scale,glyph)); }
                 d = d.child(self.device(item, i, p, cx));
                 if waiting {
                     let k = 0.93 + 0.07 * fade;
@@ -343,6 +348,7 @@ impl Ui {
                             color,
                         )))
                 }
+                if let Some(glyph)=audio_glyph { row=row.child(audio_badge(a-13.,16.,glyph)); }
                 let by = if grid { 102. } else { 16. };
                 let action_x = if grid { (width - 106.) / 2. } else { width - 118. };
                 if waiting {

@@ -420,9 +420,9 @@ impl Ui {
         } else {
             vec![
                 json!({"id":"phone","name":"iPhone","deviceKind":"phone","state":if response==3{"sent"}else{""},"status":match response{2=>L::t("req.declined"),3=>L::t("req.received"),_=>String::new()},"ask":if response<2{json!({"id":"demo","wants":L::f("ask.wants",&[&L::f("what.photos",&[&3])]),"receiving":response==1,"progress":0.6,"status":format!("{} · 46.2 MB/s",L::f("req.receivingPct",&[&0.6]))})}else{serde_json::Value::Null}}),
-                json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","busy":true,"progress":0.42,"status":format!("{} · 48.5 MB/s",L::f("send.sending",&[&0.42]))}),
+                json!({"id":"mac","name":"MacBook Air","deviceKind":"laptop","address":"192.168.10.23","protocol":"localsend","busy":true,"progress":0.42,"status":format!("{} · 48.5 MB/s",L::f("send.sending",&[&0.42]))}),
                 json!({"id":"pad","name":"iPad Pro","deviceKind":"tablet","state":"sent","status":L::t("send.sent")}),
-                json!({"id":"pro","name":"iPhone 15 Pro Max","state":"declined","status":L::t("send.declined")}),
+                json!({"id":"pro","name":"iPhone 15 Pro Max","deviceKind":"phone","address":"192.168.10.77","protocol":"quickshare","state":"declined","status":L::t("send.declined")}),
             ]
         };
         motion::sync(&mut self.tracks, &self.state.devices)

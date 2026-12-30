@@ -62,8 +62,19 @@ impl Ui {
         } else {
             2
         };
+        // On the standalone home window the hamburger/settings button is gone:
+        // move the receive-audio logo button into that freed left slot instead
+        // of leaving a 42px gap before it. Settings windows keep the old x42
+        // logo position because they still have the rail toggle at x10.
+        let logo_x = if skin::mac() {
+            96.
+        } else if self.nav.tab.is_none() {
+            10.
+        } else {
+            42.
+        };
         let mut root = root.child(click(
-            at(if skin::mac(){96.}else{42.}, 5.5, 28., 28.).child(radar::mark(
+            at(logo_x, 5.5, 28., 28.).child(radar::mark(
                 14.,
                 14.,
                 if mode == 0 { 0x888888 } else { TEAL },
@@ -118,10 +129,10 @@ impl Ui {
             if on {
                 row = row.child(radar::disc(14., 16., 3., TEAL))
             }
-            menu = menu.child(click(row, 71010 + i, cx, move |s, w, cx| {
+            menu = menu.child(click(row, 71010 + i, cx, move |s, _w, cx| {
                 s.recv_popup = None;
                 if i == 1 && !s.state.apple_present {
-                    s.navigate(Some(2),w,cx);
+                    s.open_tab(Settings,Some(2),cx);
                     return;
                 }
                 if s.demo {

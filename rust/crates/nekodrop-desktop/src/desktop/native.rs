@@ -17,6 +17,7 @@ fn native_state(core: &CoreRuntime, s: &Settings) -> ShellUiSnapshot {
         tray_icon_mode: s.tray_icon.clone(),
         allow_discoverable: s.discoverable,
         mode: service["mode"].as_str().unwrap_or("off").into(),
+        lan_only: nekodrop_core::lan_only::active(),
         auto_accept_mode: s.auto_accept_mode.clone(),
         finder_look: s.finder_look,
         drag_float_enabled: s.drag_float_window,

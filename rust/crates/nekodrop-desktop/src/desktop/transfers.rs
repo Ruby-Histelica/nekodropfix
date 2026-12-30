@@ -156,6 +156,17 @@ fn worker(protocol: &str) -> &str {
     }
 }
 
+/// LocalSend is the fastest LAN path on this machine, so an idle duplicate
+/// advertised by another protocol is hidden when LocalSend can reach it.
+fn same_lan_device(a: &PeerDevice, b: &PeerDevice) -> bool {
+    if !a.address.is_empty() && !b.address.is_empty() {
+        return DeviceRoster::same_address(&a.address, &b.address);
+    }
+    let a: String = a.name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let b: String = b.name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    !a.is_empty() && a == b
+}
+
 fn describe(msg: &Value) -> String {
     use nekodrop_core::media_and_folders::MediaTypes;
     let mut counts = [0, 0, msg["links"].as_u64().unwrap_or_default(), 0];
@@ -287,8 +298,9 @@ impl Transfers {
     }
     pub fn reconcile(&mut self, core: &CoreRuntime, s: &Settings) {
         let mut wanted = HashSet::new();
+        let lan_only = nekodrop_core::lan_only::active();
         for (name, on) in [
-            ("airdrop", s.discoverable),
+            ("airdrop", s.discoverable && !lan_only),
             ("mta", s.mta_on),
             ("localsend", s.local_send_on),
             ("quickshare", s.quick_share_on),
@@ -424,7 +436,23 @@ impl Transfers {
     }
     pub fn devices(&self, s: &Settings) -> Vec<Value> {
         let defaults = DefaultDevices::load(&s.default_devices);
-        self.peers.iter().map(|p|{
+        let localsend: Vec<&PeerDevice> = self
+            .peers
+            .iter()
+            .filter(|p| {
+                p.protocol == "localsend"
+                    && !p.for_ask
+                    && !self.stale.contains_key(&p.id)
+            })
+            .collect();
+        self.peers.iter().filter(|p|{
+            // Never hide a request, progress/result, or a pending prompt. Only
+            // idle duplicate rows are replaced by the LocalSend row.
+            if p.protocol == "localsend" || p.for_ask || p.busy || p.ask.is_some() || !p.state.is_empty() {
+                return true;
+            }
+            !localsend.iter().any(|ls| same_lan_device(ls, p))
+        }).map(|p|{
             let send=self.outgoing.values().find(|v|v.device==p.id);
             let pct=send.map_or(if p.state=="sent"{1.}else{0.},|v|v.progress);
             let ask=p.ask.as_ref().and_then(|a|{
@@ -1443,6 +1471,69 @@ mod transfer_parity {
         assert!(history
             .iter()
             .any(|r| r.status == "failed" && r.paths == ["a.txt"]));
+    }
+
+    #[test]
+    fn localsend_replaces_idle_duplicate_protocol_rows() {
+        let mut tr = Transfers::default();
+        tr.peers.push(PeerDevice::new("qs:surface", "OPTIMISTIC86-SU", "quickshare"));
+        tr.peers.push(PeerDevice::new("phone", "Phone", "quickshare"));
+        tr.peers.push(PeerDevice::new("hw:surface", "OPTIMISTIC86-SU", "huawei"));
+        tr.peers.push(PeerDevice::new("ls:surface", "OPTIMISTIC86-SU", "localsend"));
+
+        let rows = tr.devices(&Settings::default());
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["phone", "ls:surface"]);
+        assert_eq!(rows[1]["protocol"], "localsend");
+    }
+
+    #[test]
+    fn localsend_dedupe_prefers_a_shared_address_then_a_name() {
+        let mut ls = PeerDevice::new("ls:surface", "Surface (LocalSend)", "localsend");
+        ls.address = "192.168.10.55".into();
+        let mut qs = PeerDevice::new("qs:surface", "OPTIMISTIC86-SU", "quickshare");
+        qs.address = "192.168.10.55".into();
+        let mut other = PeerDevice::new("hw:other", "OPTIMISTIC86-SU", "huawei");
+        other.address = "192.168.10.66".into();
+        assert!(same_lan_device(&ls, &qs));
+        assert!(!same_lan_device(&ls, &other));
+
+        // Some protocols have no IP address in their discovery event. In that
+        // case the same normalized display name still identifies the device.
+        ls.name = "OPTIMISTIC86-SU".into();
+        qs.address.clear();
+        assert!(same_lan_device(&ls, &qs));
+        assert!(!same_lan_device(&ls, &PeerDevice::new("hw:blank", " ", "huawei")));
+    }
+
+    #[test]
+    fn localsend_dedupe_never_hides_active_rows_or_trusts_a_stale_localsend() {
+        let mut tr = Transfers::default();
+        tr.peers.push(PeerDevice::new("qs:surface", "OPTIMISTIC86-SU", "quickshare"));
+        tr.peers.push(PeerDevice::new("hw:surface", "OPTIMISTIC86-SU", "huawei"));
+        tr.peers.push(PeerDevice::new("ls:surface", "OPTIMISTIC86-SU", "localsend"));
+
+        tr.peers[0].busy = true;
+        tr.peers[0].state = "sending".into();
+        assert_eq!(tr.devices(&Settings::default()).len(), 2);
+        tr.peers[0].busy = false;
+        tr.peers[0].state.clear();
+        tr.peers[1].ask = Some(TransferRequest {
+            id: "req".into(),
+            sender: "OPTIMISTIC86-SU".into(),
+            model: String::new(),
+            peer_id: None,
+            peer_address: None,
+        });
+        let rows = tr.devices(&Settings::default());
+        assert_eq!(rows.len(), 2);
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&"hw:surface"));
+        assert!(ids.contains(&"ls:surface"));
+
+        tr.peers[1].ask = None;
+        tr.stale.insert("ls:surface".into(), Instant::now());
+        assert_eq!(tr.devices(&Settings::default()).len(), 3);
     }
 }
 

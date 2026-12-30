@@ -6,8 +6,12 @@ use nekodrop_core::{
     l10n::L,
     persistence::{AppPaths, SettingsRepository},
 };
-use std::{f32::consts::TAU, time::Instant};
+use std::{
+    f32::consts::TAU,
+    time::Instant,
+};
 mod about;
+mod audio;
 mod identity;
 mod general;
 mod forms;
@@ -223,6 +227,8 @@ struct Ui {
     sort: bool,
     quick_popup: Option<Instant>,
     wlan: wireless::Form,
+    audio: audio::State,
+    audio_link: audio::AudioLink,
     plugin_peer:Option<(String,String,f32,f32)>,
     recv_popup: Option<Instant>,
     contacts: bool,
@@ -240,6 +246,15 @@ impl Ui {
     fn new(args: &[String]) -> Self {
         let has = |s: &str| args.iter().any(|v| v == s);
         let demo = has("--demo") || has("--snapshot") || has("--measure");
+        let audio_identity = if demo || cfg!(test) {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            audio::persistent_instance_id()
+        };
+        let audio_name = std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Windows PC".into());
         let mut ui = Self {
             edit: Default::default(),
             live: None,
@@ -255,7 +270,7 @@ impl Ui {
                 History
             } else if has("--settings") {
                 Settings
-            } else if has("--wifi") {
+            } else if has("--wifi") && !nekodrop_core::lan_only::active() {
                 Wifi
             } else if has("--send") {
                 Send
@@ -290,6 +305,8 @@ impl Ui {
             sort: false,
             quick_popup: None,
             wlan: Default::default(),
+            audio: Default::default(),
+            audio_link: audio::AudioLink::with_identity(audio_identity, audio_name),
             plugin_peer:None,
             recv_popup: None,
             contacts: false,
@@ -326,6 +343,7 @@ impl Ui {
             ui.state.address = ("192.168.0.5".into(), "192.168.0.1".into());
             ui.folder = r"E:\nekodrop".into();
             ui.name = "DESKTOP-Q2D2CN4".into();
+            ui.audio_link.set_name(&ui.name);
             for (peer, name, detail, sent, failed, link) in [
                 (
                     "iPhone",
@@ -416,23 +434,42 @@ impl Ui {
         self.open_tab(page, None, cx)
     }
     fn open_tab(&self, page: Page, tab: Option<usize>, cx: &mut App) {
+        let mut page = page;
+        let mut tab = tab;
+        if nekodrop_core::lan_only::active() {
+            if page == Wifi {
+                page = Main;
+                tab = None;
+            }
+            if tab.is_some_and(|t| !navigation::tab_allowed(t, true)) {
+                tab = Some(0);
+            }
+        }
         let settings=match page {Settings=>Some(tab.unwrap_or(0)),Wifi=>Some(navigation::WIFI),_=>None};
         let page=if settings.is_some(){Main}else{page};
         if let Some(existing) = cx
             .windows()
             .iter()
             .filter_map(|h| h.downcast::<Ui>())
-            .find(|h| h.read(cx).is_ok_and(|u| u.page == page))
+            .find(|h| {
+                h.read(cx).is_ok_and(|u| {
+                    u.page == page
+                        && (page != Main || u.nav.tab.is_some() == settings.is_some())
+                })
+            })
         {
             let _ = existing.update(cx, |ui, w, cx| {
                 if page==Main {
                     ui.navigate(settings,w,cx);
                 }
-                // Do not replay the reveal or move a panel the user already dragged.
-                if page == Main && ui.panel.closing.is_some() {
-                    return;
+                // Home no longer auto-hides, but reopening during the short
+                // manual-close animation must cancel that animation.
+                if page == Main && settings.is_none() {
+                    ui.panel.closing = None;
                 }
-                if page==Main{placement::show_main(w,cx)}else{w.activate_window()}
+                if page==Main {
+                    if settings.is_none(){placement::show_home(w,cx)}else{placement::show_main(w,cx)}
+                } else {w.activate_window()}
             });
             return;
         }
@@ -440,7 +477,10 @@ impl Ui {
         child.page = page;
         child.nav=Default::default();
         child.scene=Default::default();
-        if page==Main && !self.frozen{child.nav.hidden=placement::rail_hidden(self.demo);}
+        if page==Main && !self.frozen{
+            // Home has no settings rail at all. Settings keep the wide sidebar.
+            child.nav.hidden=settings.is_none() || placement::rail_hidden(self.demo);
+        }
         child.scroll = ScrollHandle::new();
         child.peers = ScrollHandle::new();
         child.glide = Default::default();
@@ -464,7 +504,8 @@ impl Ui {
             Wifi => unreachable!(),
             Send => (440., 650.),
         };
-        let (target, scale, edge) = placement::target(w, h, page == Main);
+        let centered = settings.is_some();
+        let (target, scale, edge) = placement::target(w, h, page == Main && !centered);
         let bounds = Bounds::new(
             point(
                 px(target.left as f32 / scale),
@@ -496,7 +537,7 @@ impl Ui {
                 else { placement::install_caption(win,false,false); }
                 if page==Main{
                     if settings.is_some(){child.nav.from_settings(target,scale,edge,child.demo)}
-                    placement::show_main(win,cx);
+                    if settings.is_none(){placement::show_home(win,cx)}else{placement::show_main(win,cx)}
                 }
                 win.set_window_title(&if child.demo {
                     L::t("demo.windowTitle")
@@ -505,7 +546,7 @@ impl Ui {
                 });
                 #[cfg(test)]
                 if let Ok(title)=std::env::var("NEKODROP_QA_TITLE"){win.set_window_title(&title);}
-                cx.new(|cx| {
+                let view = cx.new(|cx| {
                     if page==Send {
                         if let Some(l)=child.live.clone(){
                             l.send(live::Action::SendVisible(true));
@@ -519,7 +560,30 @@ impl Ui {
                     }
                     child.watch(cx);
                     child
-                })
+                });
+                if page == Main && settings.is_none() {
+                    // Home is persistent and always-on-top. Losing activation
+                    // must not hide it. Reassert HWND_TOPMOST periodically so
+                    // another always-on-top window cannot bury it for long.
+                    placement::ensure_home_topmost(win);
+                    view.update(cx, |_, cx| {
+                        cx.spawn_in(win, async move |weak, cx| loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(300))
+                                .await;
+                            if weak
+                                .update_in(cx, |_, window, _| {
+                                    placement::ensure_home_topmost(window)
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        })
+                        .detach();
+                    });
+                }
+                view
             },
         )
         .unwrap();
@@ -529,6 +593,9 @@ impl Render for Ui {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         { self.render_count+=1; }
+        if self.page == Main && self.nav.tab.is_none() {
+            self.audio_watch_home(cx);
+        }
         if self.page == Settings {
             self.bind_fields(w, cx);
         }
@@ -595,7 +662,11 @@ impl Render for Ui {
             Send => ("\u{e93c}", L::t("send.title")),
         };
         let mac=skin::mac() && matches!(self.page,Main|Settings);
-        let title_x=if mac{126.}else if self.page==Main{72.}else{38.};
+        let home=matches!(self.page,Main) && self.nav.tab.is_none();
+        // Home has no hamburger/rail toggle: its receive-audio logo button
+        // moves from x42 to x10, so the wordmark starts at x48 beside it.
+        // Settings windows still have the toggle at x10 + logo at x42 -> 72.
+        let title_x=if mac{126.}else if home{48.}else if self.page==Main{72.}else{38.};
         let root = div()
             .size_full()
             .relative()
@@ -714,6 +785,9 @@ fn main() {
     let mut args = vec![String::from("nekodrop")];
     args.extend(launch);
     let mut ui = Ui::new(&args);
+    if !ui.demo && !cfg!(test) {
+        let _ = ui.audio_link.start_background_discovery();
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let mut engine = None;
     let mut guard = None;
@@ -765,6 +839,7 @@ fn main() {
                 ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
             });
             if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
+            else if ui.demo && args.iter().any(|a|a=="--audio-page"){ui.open_tab(Settings,Some(navigation::AUDIO),cx)}
             else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open(ui.page, cx);}
             cx.activate(true);
         }
